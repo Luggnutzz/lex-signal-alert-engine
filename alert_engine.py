@@ -242,10 +242,13 @@ def main():
         return
 
     previously_seen = set(previous_state.get("seen", []))
+
     new_events = [
         event for event in current_events
         if event["id"] not in previously_seen
     ]
+
+    successfully_sent_ids = set()
 
     for event in new_events:
         title = event["title"]
@@ -270,20 +273,30 @@ def main():
                 event["id"],
                 event["category"],
             )
-        except Exception as error:
-            print(f"Notification failed for {title}: {error}")
+            successfully_sent_ids.add(event["id"])
 
-    # Keep previously seen IDs so an event does not alert repeatedly.
-    updated_ids = previously_seen | current_ids
+        except Exception as error:
+            print(
+                f"Notification failed for {title}. "
+                f"It will be retried on the next check: {error}"
+            )
+
+    # Only successfully sent new events are marked as seen.
+    # Failed notifications remain eligible for the next run.
+    updated_ids = previously_seen | successfully_sent_ids
 
     save_state({
         "seen": sorted(updated_ids),
         "updated": datetime.now(timezone.utc).isoformat(),
     })
 
+    failed_count = len(new_events) - len(successfully_sent_ids)
+
     print(
         f"Check complete. Found {len(current_events)} events; "
-        f"{len(new_events)} were new."
+        f"{len(new_events)} were new; "
+        f"{len(successfully_sent_ids)} sent successfully; "
+        f"{failed_count} will be retried."
     )
 
 
