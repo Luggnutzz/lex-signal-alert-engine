@@ -1,0 +1,55 @@
+name: LEX SIGNAL Private Test Notification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  send-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Firebase Admin
+        run: pip install firebase-admin
+
+      - name: Send private test notification
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          LEX_SIGNAL_TEST_DEVICE_TOKEN: ${{ secrets.LEX_SIGNAL_TEST_DEVICE_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          import json
+          import firebase_admin
+          from firebase_admin import credentials, messaging
+
+          service_account = json.loads(os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"])
+          token = os.environ["LEX_SIGNAL_TEST_DEVICE_TOKEN"]
+
+          firebase_admin.initialize_app(
+              credentials.Certificate(service_account)
+          )
+
+          message = messaging.Message(
+              notification=messaging.Notification(
+                  title="LEX SIGNAL TEST",
+                  body="Your private notification connection is working!"
+              ),
+              data={
+                  "category": "traffic",
+                  "title": "LEX SIGNAL TEST",
+                  "body": "Your private notification connection is working!"
+              },
+              token=token
+          )
+
+          result = messaging.send(message)
+          print("Private test notification sent successfully:", result)
+          PY
