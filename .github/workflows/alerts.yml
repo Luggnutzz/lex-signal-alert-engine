@@ -27,6 +27,58 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Inspect Lexington official news page
+        run: |
+          python - <<'PY'
+          import requests
+          from bs4 import BeautifulSoup
+          from urllib.parse import urljoin
+
+          url = "https://www.lexingtonky.gov/news"
+
+          print("Checking Lexington official news page...")
+          response = requests.get(
+              url,
+              timeout=30,
+              headers={"User-Agent": "LEX-SIGNAL/1.0"}
+          )
+
+          print("HTTP status:", response.status_code)
+          response.raise_for_status()
+
+          soup = BeautifulSoup(response.text, "html.parser")
+
+          print("\nNEWS ARTICLE LINKS:")
+          found = set()
+
+          for link in soup.find_all("a", href=True):
+              href = urljoin(url, link["href"])
+              title = " ".join(link.get_text(" ", strip=True).split())
+
+              if "/news/" in href and href != url and href not in found:
+                  found.add(href)
+                  print(f"- {title or 'Untitled'}")
+                  print(f"  {href}")
+
+          print("\nPOSSIBLE DATA ENDPOINTS:")
+          endpoints = set()
+
+          for tag in soup.find_all(["script", "link"]):
+              value = tag.get("src") or tag.get("href") or ""
+
+              if any(term in value.lower() for term in [
+                  "api", "json", "feed", "graphql", "news"
+              ]):
+                  endpoints.add(urljoin(url, value))
+
+          for endpoint in sorted(endpoints):
+              print("-", endpoint)
+
+          print("\nARTICLE LINKS FOUND:", len(found))
+          print("ENDPOINTS FOUND:", len(endpoints))
+          print("News inspection complete.")
+          PY
+
       - name: Check Lexington events and send notifications
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
