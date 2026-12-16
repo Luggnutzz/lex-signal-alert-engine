@@ -35,8 +35,8 @@ jobs:
           from urllib.parse import urljoin
 
           url = "https://www.lexingtonky.gov/news"
+          print("Checking:", url)
 
-          print("Checking Lexington official news page...")
           response = requests.get(
               url,
               timeout=30,
@@ -47,26 +47,27 @@ jobs:
           response.raise_for_status()
 
           soup = BeautifulSoup(response.text, "html.parser")
+          found = set()
 
           print("\nNEWS ARTICLE LINKS:")
-          found = set()
 
           for link in soup.find_all("a", href=True):
               href = urljoin(url, link["href"])
               title = " ".join(link.get_text(" ", strip=True).split())
 
-              if "/news/" in href and href != url and href not in found:
+              if "/news/" in href and href not in found:
                   found.add(href)
-                  print(f"- {title or 'Untitled'}")
-                  print(f"  {href}")
+                  print("-", title or "Untitled")
+                  print(" ", href)
 
           print("\nPOSSIBLE DATA ENDPOINTS:")
+
           endpoints = set()
 
           for tag in soup.find_all(["script", "link"]):
               value = tag.get("src") or tag.get("href") or ""
 
-              if any(term in value.lower() for term in [
+              if any(word in value.lower() for word in [
                   "api", "json", "feed", "graphql", "news"
               ]):
                   endpoints.add(urljoin(url, value))
@@ -76,7 +77,7 @@ jobs:
 
           print("\nARTICLE LINKS FOUND:", len(found))
           print("ENDPOINTS FOUND:", len(endpoints))
-          print("News inspection complete.")
+          print("Inspection complete.")
           PY
 
       - name: Check Lexington events and send notifications
