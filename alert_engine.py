@@ -157,10 +157,97 @@ def parse_closure_start(value):
     return None
 
 
+
+def parse_ticker_date_heading(value, today=None):
+    """Parse the explicit day shown in the traffic ticker's date heading."""
+    value = clean(value)
+    if not value or not re.search(r"closures? scheduled for", value, re.IGNORECASE):
+        return None
+    match = re.search(
+        r"\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan\.?|Feb\.?|Mar\.?|Apr\.?|Jun\.?|Jul\.?|Aug\.?|Sep\.?|Sept\.?|Oct\.?|Nov\.?|Dec\.?)\s+(\d{1,2})(?:,?\s+(20\d{2}))?\b",
+        value,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    month_text, day_text, year_text = match.groups()
+    month_text = month_text.rstrip('.').lower()
+    month_numbers = {
+        'january': 1, 'jan': 1, 'february': 2, 'feb': 2,
+        'march': 3, 'mar': 3, 'april': 4, 'apr': 4,
+        'may': 5, 'june': 6, 'jun': 6, 'july': 7, 'jul': 7,
+        'august': 8, 'aug': 8, 'september': 9, 'sep': 9, 'sept': 9,
+        'october': 10, 'oct': 10, 'november': 11, 'nov': 11,
+        'december': 12, 'dec': 12,
+    }
+    month = month_numbers.get(month_text)
+    if not month:
+        return None
+    today = today or datetime.now(LOCAL_TIMEZONE).date()
+    year = int(year_text) if year_text else today.year
+    try:
+        candidate = datetime(year, month, int(day_text)).date()
+    except ValueError:
+        return None
+    # The ticker usually omits the year. Handle a genuine year rollover,
+    # but reject stale headings rather than turning them into next year's date.
+    if not year_text and candidate < today - timedelta(days=1):
+        if today.month >= 11 and month <= 2:
+            try:
+                candidate = datetime(today.year + 1, month, int(day_text)).date()
+            except ValueError:
+                return None
+    if candidate < today - timedelta(days=1) or candidate > today + timedelta(days=45):
+        return None
+    return candidate
+
+
+def parse_ticker_time_heading(value):
+    """Return the scheduled daily start time from a ticker time-group heading."""
+    value = clean(value).lower()
+    if not value:
+        return None
+    # "24 hrs/day" describes duration, not an exact start clock time.
+    # Do not invent midnight as the start of an all-day closure.
+    if re.search(r"\b24\s*hrs?\s*/\s*day\b|\b24\s*hours?\s*/\s*day\b", value):
+        return None
+    match = re.search(
+        r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\s*(?:-|–|—|to)\s*(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b",
+        value,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    hour, minute, meridiem = int(match.group(1)), int(match.group(2) or 0), match.group(3).replace('.', '').lower()
+    if not 1 <= hour <= 12 or minute > 59:
+        return None
+    if meridiem == 'pm' and hour != 12:
+        hour += 12
+    elif meridiem == 'am' and hour == 12:
+        hour = 0
+    return (hour, minute)
+
+
+def ticker_schedule_start(date_heading, time_heading, explicit_start=''):
+    """Use the ticker's date heading plus each row's time-group heading."""
+    explicit = parse_closure_start(explicit_start)
+    if explicit:
+        return explicit
+    scheduled_date = parse_ticker_date_heading(date_heading)
+    scheduled_time = parse_ticker_time_heading(time_heading)
+    if not scheduled_date or not scheduled_time:
+        return None
+    hour, minute = scheduled_time
+    return datetime(
+        scheduled_date.year, scheduled_date.month, scheduled_date.day,
+        hour, minute, tzinfo=LOCAL_TIMEZONE,
+    )
+
 def parse_csv_events(url, event_type):
     text = fetch_text(url)
     reader = csv.DictReader(io.StringIO(text))
     events = []
+    ticker_date_heading = ""
 
     for row in reader:
         row = {
@@ -175,54 +262,56 @@ def parse_csv_events(url, event_type):
             details = row.get("description", "")
             category = "traffic"
             start_at = None
-
             if not title and not details:
                 continue
-
         else:
             location = row.get("location", "")
-            title = (
-                row.get("sectionheading", "")
-                or "Scheduled Road Closure"
-            )
+            section_heading = row.get("sectionheading", "")
 
+            # The CSV has one date-heading row followed by closure rows.
+            # Each closure row carries its own time-group heading.
+            if re.search(r"closures? scheduled for", section_heading, re.IGNORECASE):
+                ticker_date_heading = section_heading
+                continue
+
+            if not location:
+                continue
+
+            title = "Scheduled Road Closure"
             start = row.get("closurebegin", "")
             end = row.get("closureend", "")
             until = row.get("closeduntil", "")
             impact = row.get("impact", "")
 
-            parsed_start = parse_closure_start(start)
-
-            start_at = (
-                parsed_start.isoformat()
-                if parsed_start
-                else None
+            parsed_start = ticker_schedule_start(
+                ticker_date_heading,
+                section_heading,
+                start,
             )
+            start_at = parsed_start.isoformat() if parsed_start else None
 
-            details = " | ".join(
-                value for value in [
-                    f"Begins: {start}" if start else "",
-                    f"Ends: {end}" if end else "",
-                    f"Closed until: {until}" if until else "",
-                    impact,
-                ] if value
-            )
-
+            details_parts = [
+                f"Scheduled window: {section_heading}" if section_heading else "",
+                f"Begins: {start}" if start else "",
+                f"Ends: {end}" if end else "",
+                f"Through: {until}" if until else "",
+                impact,
+            ]
+            details = " | ".join(value for value in details_parts if value)
             category = "scheduled_closure"
 
-            if not location and not details:
-                continue
-
         events.append({
-            "id": fingerprint(
-                category, title, location, details
-            ),
+            "id": fingerprint(category, title, location, details),
             "category": category,
             "title": title or "Traffic Alert",
             "location": location,
             "details": details,
             "start_at": start_at,
         })
+
+    if event_type == "closures":
+        scheduled = sum(1 for event in events if event.get("start_at"))
+        print(f"Official ticker schedule: {scheduled} of {len(events)} closure rows have a confirmed start date/time.")
 
     return events
 
@@ -749,7 +838,6 @@ def main():
         closure_events = parse_csv_events(
             CLOSURES_URL, "closures"
         )
-        closure_events = enrich_closures_from_official_news(closure_events)
         current_events.extend(closure_events)
         print("Scheduled closures feed checked.")
 
