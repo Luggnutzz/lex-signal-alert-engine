@@ -292,7 +292,12 @@ def fetch_lexington_news_articles():
                     articles[url] = {
                         "title": clean(article.get("title")),
                         "summary": clean(article.get("summary")),
-                        "published": clean(article.get("time")),
+                        "published": clean(
+                            article.get("published")
+                            or article.get("publishedAt")
+                            or article.get("datePublished")
+                            or article.get("time")
+                        ),
                         "url": url,
                     }
 
@@ -326,6 +331,56 @@ def extract_article_paragraphs(article_url):
     return paragraphs
 
 
+def extract_article_published_date(article_url):
+    """Read an article publication date only from explicit page metadata."""
+    from bs4 import BeautifulSoup
+
+    try:
+        response = session.get(article_url, timeout=30)
+        response.raise_for_status()
+        soup = BeautifulSoup(response.text, "html.parser")
+    except Exception:
+        return ""
+
+    selectors = [
+        ("meta", {"property": "article:published_time"}),
+        ("meta", {"property": "og:published_time"}),
+        ("meta", {"name": "datePublished"}),
+        ("meta", {"name": "pubdate"}),
+        ("meta", {"name": "publish_date"}),
+        ("time", {"itemprop": "datePublished"}),
+    ]
+    for tag_name, attrs in selectors:
+        tag = soup.find(tag_name, attrs=attrs)
+        if tag:
+            value = clean(tag.get("content") or tag.get("datetime") or tag.get_text(" ", strip=True))
+            if value:
+                return value
+
+    # Next.js/JSON-LD pages commonly expose datePublished in structured data.
+    for script in soup.find_all("script", type="application/ld+json"):
+        raw = script.string or script.get_text()
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            continue
+
+        stack = data if isinstance(data, list) else [data]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, dict):
+                value = clean(item.get("datePublished"))
+                if value:
+                    return value
+                stack.extend(v for v in item.values() if isinstance(v, (dict, list)))
+            elif isinstance(item, list):
+                stack.extend(item)
+
+    return ""
+
+
 def normalize_road_name(value):
     value = clean(value).lower()
     value = re.sub(r"\b(road|rd)\b", "road", value)
@@ -339,85 +394,85 @@ def normalize_road_name(value):
     return re.sub(r"[^a-z0-9 ]", " ", value).strip()
 
 
-def road_names_in_text(value):
-    road_pattern = re.compile(
-        r"\b([A-Z][A-Za-z0-9'’.-]*(?:\s+[A-Z][A-Za-z0-9'’.-]*){0,3}"
-        r"\s+(?:Road|Rd\.?|Street|St\.?|Avenue|Ave\.?|Drive|Dr\.?|"
-        r"Boulevard|Blvd\.?|Lane|Ln\.?|Court|Ct\.?|Parkway|Pkwy\.?|"
-        r"Highway|Hwy\.?|Way|Circle|Cir\.?|Pike|Trail|Trl\.?))\b",
+def primary_ticker_road(location):
+    """Return the road being closed, not the cross streets in its description."""
+    value = clean(location)
+    if not value:
+        return ""
+    # The ticker convention is "Road Name between/at ...".
+    value = re.split(r"\s+(?:between|at|from|near)\s+", value, maxsplit=1, flags=re.IGNORECASE)[0]
+    return normalize_road_name(value)
+
+
+def paragraph_confirms_road_closure(paragraph, primary_road):
+    """Require the ticker's primary road and closure language in one paragraph."""
+    if not primary_road:
+        return False
+    normalized = normalize_road_name(paragraph)
+    road_match = re.search(
+        r"(?<![a-z0-9])" + re.escape(primary_road) + r"(?![a-z0-9])",
+        normalized,
+    )
+    if not road_match:
+        return False
+
+    # Closure wording must be close to the road mention, not attached to a
+    # different road elsewhere in a paragraph describing a detour or project.
+    nearby = normalized[max(0, road_match.start() - 90):road_match.end() + 90]
+    closure_terms = re.compile(
+        r"\b(?:closed|closure|closures|shut|shutdown|closing|close)\b",
         re.IGNORECASE,
     )
-    return {
-        normalize_road_name(match.group(1))
-        for match in road_pattern.finditer(value)
-    }
-
+    return bool(closure_terms.search(nearby))
 
 def parse_article_closure_start(paragraph, published_value):
-    """
-    Parse a paragraph only when it contains an explicit calendar date and
-    explicit start time. If the article omits the year, use its publication
-    year as the contextual year; never use the ticker's closed-until field.
-    """
+    """Return a start only when an exact date and explicit time are stated."""
     month_pattern = (
-        r"(January|February|March|April|May|June|July|August|"
-        r"September|October|November|December|Jan\.?|Feb\.?|Mar\.?|"
-        r"Apr\.?|Jun\.?|Jul\.?|Aug\.?|Sep\.?|Sept\.?|Oct\.?|Nov\.?|Dec\.?)"
+        r"(January|February|March|April|May|June|July|August|September|October|"
+        r"November|December|Jan\.?|Feb\.?|Mar\.?|Apr\.?|Jun\.?|Jul\.?|"
+        r"Aug\.?|Sep\.?|Sept\.?|Oct\.?|Nov\.?|Dec\.?)"
     )
     date_match = re.search(
         rf"\b{month_pattern}\s+(\d{{1,2}})(?:,?\s+(\d{{4}}))?\b",
-        paragraph,
-        re.IGNORECASE,
+        paragraph, re.IGNORECASE,
     )
-
-    if not date_match:
-        numeric_match = re.search(
-            r"\b(0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01])[/-](20\d{2})\b",
-            paragraph,
-        )
-        if not numeric_match:
-            return None
-        month, day, year = map(int, numeric_match.groups())
-    else:
+    if date_match:
         month_text, day_text, year_text = date_match.groups()
         month_text = month_text.rstrip(".").lower()
         month_lookup = {
-            name.lower(): number
-            for number, name in enumerate(
-                ["", "January", "February", "March", "April", "May",
-                 "June", "July", "August", "September", "October",
-                 "November", "December"]
-            )
-            if name
+            "january": 1, "jan": 1, "february": 2, "feb": 2,
+            "march": 3, "mar": 3, "april": 4, "apr": 4,
+            "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7,
+            "august": 8, "aug": 8, "september": 9, "sep": 9,
+            "sept": 9, "october": 10, "oct": 10, "november": 11,
+            "nov": 11, "december": 12, "dec": 12,
         }
-        month_lookup.update({
-            "jan": 1, "feb": 2, "mar": 3, "apr": 4, "jun": 6,
-            "jul": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10,
-            "nov": 11, "dec": 12,
-        })
-        month = month_lookup.get(month_text)
-        day = int(day_text)
-        if not month:
+        month, day = month_lookup.get(month_text), int(day_text)
+        year = int(year_text) if year_text else None
+    else:
+        numeric = re.search(r"\b(0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01])[/-](20\d{2})\b", paragraph)
+        if not numeric:
+            return None
+        month, day, year = map(int, numeric.groups())
+
+    if not year:
+        try:
+            published = datetime.fromisoformat(clean(published_value).replace("Z", "+00:00"))
+            year = published.year
+        except (ValueError, TypeError):
             return None
 
-        if year_text:
-            year = int(year_text)
-        else:
-            try:
-                published = datetime.fromisoformat(
-                    published_value.replace("Z", "+00:00")
-                )
-                year = published.year
-            except (ValueError, TypeError):
-                return None
+    # Avoid vague phrases such as "the week of Sept. 15" or "early February".
+    before_date = paragraph[max(0, (date_match.start() if date_match else 0) - 35):(date_match.start() if date_match else 0)].lower()
+    if re.search(r"\b(?:week of|early|mid|late|around|approximately)\s*$", before_date):
+        return None
 
-    # Require a clearly stated time range; the first time is the closure start.
+    # Accept both "9 a.m. – 3 p.m." and "9 a.m. – 3" when meridiem is shared.
     time_match = re.search(
-        r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b"
+        r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)"
         r"\s*(?:-|–|—|to|through)\s*"
-        r"(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b",
-        paragraph,
-        re.IGNORECASE,
+        r"(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?\b",
+        paragraph, re.IGNORECASE,
     )
     if not time_match:
         return None
@@ -427,107 +482,57 @@ def parse_article_closure_start(paragraph, published_value):
     meridiem = time_match.group(3).lower().replace(".", "")
     if hour < 1 or hour > 12 or minute > 59:
         return None
-
     if meridiem == "pm" and hour != 12:
         hour += 12
     elif meridiem == "am" and hour == 12:
         hour = 0
 
     try:
-        return datetime(
-            year, month, day, hour, minute, tzinfo=LOCAL_TIMEZONE
-        )
+        return datetime(year, month, day, hour, minute, tzinfo=LOCAL_TIMEZONE)
     except ValueError:
         return None
 
-
 def enrich_closures_from_official_news(closure_events):
-    """
-    Diagnostic version: preserve matching behavior while logging exactly
-    what road names and date/time text are seen in ticker rows and articles.
-    """
+    """Enrich ticker rows only from an article explicitly closing the same road."""
     if not closure_events:
-        print("NEWS DEBUG: no ticker closure rows were supplied.")
+        print("No scheduled closure rows to enrich.")
         return closure_events
 
-    print("\\n========== NEWS MATCHING DIAGNOSTICS ==========")
-    print(f"NEWS DEBUG: ticker closure rows supplied: {len(closure_events)}")
     articles = fetch_lexington_news_articles()
-    print(f"Lexington news API: {len(articles)} relevant articles found.")
-
+    print(f"Lexington official news: {len(articles)} relevant articles found.")
     article_details = []
+
     for article in articles:
         try:
             paragraphs = extract_article_paragraphs(article["url"])
+            if not article.get("published"):
+                article["published"] = extract_article_published_date(article["url"])
             article_details.append((article, paragraphs))
-            print(
-                f"NEWS DEBUG ARTICLE: {article.get('title', '')!r} | "
-                f"published={article.get('published', '')!r} | "
-                f"paragraphs={len(paragraphs)} | {article.get('url', '')}"
-            )
-            for index, paragraph in enumerate(paragraphs, 1):
-                roads = sorted(road_names_in_text(paragraph))
-                has_date = bool(re.search(
-                    r"\\b(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan\\.?|Feb\\.?|Mar\\.?|Apr\\.?|Jun\\.?|Jul\\.?|Aug\\.?|Sep\\.?|Sept\\.?|Oct\\.?|Nov\\.?|Dec\\.?)\\s+\\d{1,2}\\b|\\b\\d{1,2}[/-]\\d{1,2}[/-]20\\d{2}\\b",
-                    paragraph, re.IGNORECASE
-                ))
-                has_time = bool(re.search(
-                    r"\\b\\d{1,2}(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?)",
-                    paragraph, re.IGNORECASE
-                ))
-                if roads or has_date or has_time:
-                    print(
-                        f"  NEWS DEBUG P{index}: roads={roads}; "
-                        f"date_text={has_date}; time_text={has_time}; "
-                        f"text={paragraph[:500]!r}"
-                    )
         except Exception as error:
-            print(
-                f"Could not read Lexington article "
-                f"'{article.get('title', '')}': {error}"
-            )
+            print(f"Could not read Lexington article '{article.get('title', '')}': {error}")
 
     matched_count = 0
-    for event_index, event in enumerate(closure_events, 1):
+    for event in closure_events:
         if event.get("start_at"):
-            print(
-                f"NEWS DEBUG TICKER {event_index}: already has start_at="
-                f"{event.get('start_at')!r}; skipped"
-            )
             continue
 
-        ticker_text = f"{event.get('location', '')} {event.get('title', '')}"
-        ticker_roads = road_names_in_text(ticker_text)
-        print(
-            f"NEWS DEBUG TICKER {event_index}: "
-            f"location={event.get('location', '')!r}; "
-            f"title={event.get('title', '')!r}; "
-            f"roads={sorted(ticker_roads)}"
-        )
-        if not ticker_roads:
-            print("  NEWS DEBUG RESULT: no road name extracted from ticker row.")
+        primary_road = primary_ticker_road(event.get("location", ""))
+        if not primary_road:
             continue
 
-        found_road_match = False
         for article, paragraphs in article_details:
-            for paragraph_index, paragraph in enumerate(paragraphs, 1):
-                paragraph_roads = road_names_in_text(paragraph)
-                shared_roads = ticker_roads.intersection(paragraph_roads)
-                if not shared_roads:
+            for paragraph in paragraphs:
+                if not paragraph_confirms_road_closure(paragraph, primary_road):
                     continue
 
-                found_road_match = True
                 start_time = parse_article_closure_start(
                     paragraph, article.get("published", "")
                 )
-                print(
-                    f"  NEWS DEBUG ROAD MATCH: {sorted(shared_roads)} | "
-                    f"article={article.get('title', '')!r} | "
-                    f"paragraph={paragraph_index} | "
-                    f"parsed_start={start_time.isoformat() if start_time else None!r} | "
-                    f"text={paragraph[:500]!r}"
-                )
                 if not start_time:
+                    continue
+
+                # Never enrich from a date that is already in the past.
+                if start_time <= datetime.now(LOCAL_TIMEZONE):
                     continue
 
                 event["start_at"] = start_time.isoformat()
@@ -541,26 +546,15 @@ def enrich_closures_from_official_news(closure_events):
                 )
                 matched_count += 1
                 print(
-                    f"Confirmed closure start from official news: "
-                    f"{event.get('location', '')} — {start_time.isoformat()}"
+                    f"Confirmed official closure: {event.get('location', '')} "
+                    f"starts {start_time.isoformat()}"
                 )
                 break
-
             if event.get("start_at"):
                 break
 
-        if not found_road_match:
-            print("  NEWS DEBUG RESULT: no article paragraph shared a detected road name.")
-        elif not event.get("start_at"):
-            print("  NEWS DEBUG RESULT: road match found, but date/time parser did not confirm a start.")
-
-    print(
-        f"Official news matched {matched_count} ticker closures "
-        "with confirmed dates and start times."
-    )
-    print("========== END NEWS MATCHING DIAGNOSTICS ==========\\n")
+    print(f"Official news matched {matched_count} ticker closures with confirmed future start times.")
     return closure_events
-
 
 def parse_fire_events(html):
     from bs4 import BeautifulSoup
