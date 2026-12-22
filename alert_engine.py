@@ -267,9 +267,10 @@ def parse_csv_events(url, event_type):
         else:
             location = row.get("location", "")
             section_heading = row.get("sectionheading", "")
+            time_heading = row.get("closurebegin", "")
 
-            # The CSV has one date-heading row followed by closure rows.
-            # Each closure row carries its own time-group heading.
+            # The live CSV puts the date heading in sectionHeading, but puts
+            # each time-window heading in closureBegin on the closure rows.
             if re.search(r"closures? scheduled for", section_heading, re.IGNORECASE):
                 ticker_date_heading = section_heading
                 continue
@@ -278,20 +279,20 @@ def parse_csv_events(url, event_type):
                 continue
 
             title = "Scheduled Road Closure"
-            start = row.get("closurebegin", "")
+            start = time_heading
             end = row.get("closureend", "")
             until = row.get("closeduntil", "")
             impact = row.get("impact", "")
 
             parsed_start = ticker_schedule_start(
                 ticker_date_heading,
-                section_heading,
+                time_heading,
                 start,
             )
             start_at = parsed_start.isoformat() if parsed_start else None
 
             details_parts = [
-                f"Scheduled window: {section_heading}" if section_heading else "",
+                f"Scheduled window: {time_heading}" if time_heading else "",
                 f"Begins: {start}" if start else "",
                 f"Ends: {end}" if end else "",
                 f"Through: {until}" if until else "",
