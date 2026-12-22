@@ -443,13 +443,15 @@ def parse_article_closure_start(paragraph, published_value):
 
 def enrich_closures_from_official_news(closure_events):
     """
-    Match a ticker closure to an official article by road name, then attach
-    a start time only when the matching article paragraph states a date and
-    a time range. Existing event IDs are intentionally left unchanged.
+    Diagnostic version: preserve matching behavior while logging exactly
+    what road names and date/time text are seen in ticker rows and articles.
     """
     if not closure_events:
+        print("NEWS DEBUG: no ticker closure rows were supplied.")
         return closure_events
 
+    print("\\n========== NEWS MATCHING DIAGNOSTICS ==========")
+    print(f"NEWS DEBUG: ticker closure rows supplied: {len(closure_events)}")
     articles = fetch_lexington_news_articles()
     print(f"Lexington news API: {len(articles)} relevant articles found.")
 
@@ -458,6 +460,27 @@ def enrich_closures_from_official_news(closure_events):
         try:
             paragraphs = extract_article_paragraphs(article["url"])
             article_details.append((article, paragraphs))
+            print(
+                f"NEWS DEBUG ARTICLE: {article.get('title', '')!r} | "
+                f"published={article.get('published', '')!r} | "
+                f"paragraphs={len(paragraphs)} | {article.get('url', '')}"
+            )
+            for index, paragraph in enumerate(paragraphs, 1):
+                roads = sorted(road_names_in_text(paragraph))
+                has_date = bool(re.search(
+                    r"\\b(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan\\.?|Feb\\.?|Mar\\.?|Apr\\.?|Jun\\.?|Jul\\.?|Aug\\.?|Sep\\.?|Sept\\.?|Oct\\.?|Nov\\.?|Dec\\.?)\\s+\\d{1,2}\\b|\\b\\d{1,2}[/-]\\d{1,2}[/-]20\\d{2}\\b",
+                    paragraph, re.IGNORECASE
+                ))
+                has_time = bool(re.search(
+                    r"\\b\\d{1,2}(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?)",
+                    paragraph, re.IGNORECASE
+                ))
+                if roads or has_date or has_time:
+                    print(
+                        f"  NEWS DEBUG P{index}: roads={roads}; "
+                        f"date_text={has_date}; time_text={has_time}; "
+                        f"text={paragraph[:500]!r}"
+                    )
         except Exception as error:
             print(
                 f"Could not read Lexington article "
@@ -465,24 +488,44 @@ def enrich_closures_from_official_news(closure_events):
             )
 
     matched_count = 0
-    for event in closure_events:
+    for event_index, event in enumerate(closure_events, 1):
         if event.get("start_at"):
+            print(
+                f"NEWS DEBUG TICKER {event_index}: already has start_at="
+                f"{event.get('start_at')!r}; skipped"
+            )
             continue
 
-        ticker_roads = road_names_in_text(
-            f"{event.get('location', '')} {event.get('title', '')}"
+        ticker_text = f"{event.get('location', '')} {event.get('title', '')}"
+        ticker_roads = road_names_in_text(ticker_text)
+        print(
+            f"NEWS DEBUG TICKER {event_index}: "
+            f"location={event.get('location', '')!r}; "
+            f"title={event.get('title', '')!r}; "
+            f"roads={sorted(ticker_roads)}"
         )
         if not ticker_roads:
+            print("  NEWS DEBUG RESULT: no road name extracted from ticker row.")
             continue
 
+        found_road_match = False
         for article, paragraphs in article_details:
-            for paragraph in paragraphs:
+            for paragraph_index, paragraph in enumerate(paragraphs, 1):
                 paragraph_roads = road_names_in_text(paragraph)
-                if not ticker_roads.intersection(paragraph_roads):
+                shared_roads = ticker_roads.intersection(paragraph_roads)
+                if not shared_roads:
                     continue
 
+                found_road_match = True
                 start_time = parse_article_closure_start(
                     paragraph, article.get("published", "")
+                )
+                print(
+                    f"  NEWS DEBUG ROAD MATCH: {sorted(shared_roads)} | "
+                    f"article={article.get('title', '')!r} | "
+                    f"paragraph={paragraph_index} | "
+                    f"parsed_start={start_time.isoformat() if start_time else None!r} | "
+                    f"text={paragraph[:500]!r}"
                 )
                 if not start_time:
                     continue
@@ -506,10 +549,16 @@ def enrich_closures_from_official_news(closure_events):
             if event.get("start_at"):
                 break
 
+        if not found_road_match:
+            print("  NEWS DEBUG RESULT: no article paragraph shared a detected road name.")
+        elif not event.get("start_at"):
+            print("  NEWS DEBUG RESULT: road match found, but date/time parser did not confirm a start.")
+
     print(
         f"Official news matched {matched_count} ticker closures "
         "with confirmed dates and start times."
     )
+    print("========== END NEWS MATCHING DIAGNOSTICS ==========\\n")
     return closure_events
 
 
