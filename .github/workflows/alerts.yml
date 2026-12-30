@@ -1,3 +1,4 @@
+
 name: LEX SIGNAL Automatic Alerts
 
 on:
@@ -56,7 +57,6 @@ jobs:
                   print(" ", href)
 
           print("\nPOSSIBLE DATA ENDPOINTS:")
-
           endpoints = set()
           for tag in soup.find_all(["script", "link"]):
               value = tag.get("src") or tag.get("href") or ""
@@ -67,12 +67,13 @@ jobs:
 
           for endpoint in sorted(endpoints):
               print("-", endpoint)
+
           print("\nARTICLE LINKS FOUND:", len(found))
           print("ENDPOINTS FOUND:", len(endpoints))
           print("Inspection complete.")
           PY
 
-      - name: Force TomTom scan on every manual run
+      - name: Force TomTom scan on manual runs
         if: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           python - <<'PY'
@@ -80,16 +81,24 @@ jobs:
           from pathlib import Path
 
           state_file = Path("state.json")
-          if state_file.exists():
-              state = json.loads(state_file.read_text(encoding="utf-8"))
-          else:
-              state = {}
 
-          # Remove only the throttle timestamp. Preserve seen events,
-          # notification history, and all other saved state.
-          state.pop("last_interstate_scan", None)
-          state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
-          print("Manual TomTom scan override enabled; existing alert history preserved.")
+          if state_file.exists():
+              state = json.loads(
+                  state_file.read_text(encoding="utf-8")
+              )
+
+              if isinstance(state, dict):
+                  state.pop("last_interstate_scan", None)
+                  state_file.write_text(
+                      json.dumps(state, indent=2),
+                      encoding="utf-8"
+                  )
+                  print("Manual TomTom scan override applied.")
+                  print("Existing notification history preserved.")
+              else:
+                  raise ValueError("state.json is not a valid state object.")
+          else:
+              print("No existing state file. First scan will proceed.")
           PY
 
       - name: Check Lexington events and send notifications
