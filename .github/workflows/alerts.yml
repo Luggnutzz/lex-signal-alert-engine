@@ -42,7 +42,6 @@ jobs:
               timeout=30,
               headers={"User-Agent": "LEX-SIGNAL/1.0"}
           )
-
           print("HTTP status:", response.status_code)
           response.raise_for_status()
 
@@ -54,7 +53,6 @@ jobs:
           for link in soup.find_all("a", href=True):
               href = urljoin(url, link["href"])
               title = " ".join(link.get_text(" ", strip=True).split())
-
               if "/news/" in href and href not in found:
                   found.add(href)
                   print("-", title or "Untitled")
@@ -66,7 +64,6 @@ jobs:
 
           for tag in soup.find_all(["script", "link"]):
               value = tag.get("src") or tag.get("href") or ""
-
               if any(word in value.lower() for word in [
                   "api", "json", "feed", "graphql", "news"
               ]):
@@ -80,15 +77,14 @@ jobs:
           print("Inspection complete.")
           PY
 
-     
-              - name: Check Lexington events and send notifications
+      - name: Check Lexington events and send notifications
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
         run: |
           python -c "import os; print('TomTom key available:', bool(os.getenv('TOMTOM_API_KEY')))"
           python alert_engine.py
-          
+
       - name: Save event history
         run: |
           git config user.name "github-actions[bot]"
