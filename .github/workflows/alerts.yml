@@ -4,12 +4,6 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
-    inputs:
-      force_tomtom_scan:
-        description: "Force a TomTom interstate scan now (bypasses the 12-hour limit)"
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -78,8 +72,8 @@ jobs:
           print("Inspection complete.")
           PY
 
-      - name: Force TomTom scan when manually requested
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.force_tomtom_scan }}
+      - name: Force TomTom scan on every manual run
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           python - <<'PY'
           import json
