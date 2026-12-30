@@ -108,145 +108,6 @@ def send_notification(topic, title, body, event_id, category):
     print(f"Notification sent: {message_id} | {title}")
 
 
-
-# TomTom Orbis live incidents covering Kentucky statewide. The GitHub Actions
-# workflow supplies TOMTOM_API_KEY from the repository's Actions secrets.
-TOMTOM_INCIDENTS_URL = "https://api.tomtom.com/maps/orbis/traffic/incidentDetails"
-KENTUCKY_TRAFFIC_BBOX = "-89.6,36.4,-81.9,39.2"  # west,south,east,north
-KENTUCKY_INTERSTATES = {
-    "24", "64", "65", "69", "71", "75",
-    "165", "169", "264", "265", "275", "471",
-}
-INTERSTATE_PATTERN = re.compile(
-    r"\b(?:I\s*[- ]?\s*|INTERSTATE\s+)(24|64|65|69|71|75|165|169|264|265|275|471)\b",
-    re.IGNORECASE,
-)
-
-
-def fetch_tomtom_interstate_events():
-    """Fetch current TomTom incidents and retain only named Kentucky interstates."""
-    api_key = os.environ.get("TOMTOM_API_KEY", "").strip()
-    if not api_key:
-        print("Interstate incident feed skipped: TOMTOM_API_KEY secret is not configured.")
-        return []
-
-    fields = (
-        "{incidents{type,geometry{type,coordinates},properties{"
-        "iconCategory,magnitudeOfDelay,events{description,code,iconCategory},"
-        "from,to,roadNumbers,delay,length,startTime,endTime}}}"
-    )
-    response = session.get(
-        TOMTOM_INCIDENTS_URL,
-        params={
-            "apiVersion": "1",
-            "key": api_key,
-            "bbox": KENTUCKY_TRAFFIC_BBOX,
-            "fields": fields,
-            "language": "en-US",
-            "timeValidityFilter": "present",
-        },
-        headers={"TomTom-Api-Version": "1", "Accept": "application/json"},
-        timeout=30,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    features = payload.get("incidents", []) or []
-
-    def coordinates_for(geometry):
-        coordinates = (geometry or {}).get("coordinates")
-        while isinstance(coordinates, list) and coordinates:
-            if (len(coordinates) >= 2 and
-                    isinstance(coordinates[0], (int, float)) and
-                    isinstance(coordinates[1], (int, float))):
-                lon, lat = float(coordinates[0]), float(coordinates[1])
-                if 36.3 <= lat <= 39.3 and -89.7 <= lon <= -81.8:
-                    return lat, lon
-                return None
-            coordinates = coordinates[len(coordinates) // 2]
-        return None
-
-    def road_numbers_text(value):
-        if isinstance(value, list):
-            return " ".join(clean(item) for item in value)
-        return clean(value)
-
-    events = []
-    for feature in features:
-        properties = feature.get("properties") or {}
-        nested = properties.get("events") or []
-        nested = [item for item in nested if isinstance(item, dict)]
-        nested_text = " ".join(
-            clean(item.get("description")) + " " + clean(item.get("code"))
-            for item in nested
-        )
-        roads = road_numbers_text(properties.get("roadNumbers"))
-        route_text = " ".join([
-            roads, clean(properties.get("from")), clean(properties.get("to")),
-            nested_text,
-        ])
-        route_match = INTERSTATE_PATTERN.search(route_text)
-        if not route_match:
-            continue
-        route = f"I-{route_match.group(1)}"
-
-        position = coordinates_for(feature.get("geometry"))
-        if not position:
-            continue
-
-        icon_category = int(properties.get("iconCategory") or 0)
-        nested_categories = [int(item.get("iconCategory") or 0) for item in nested]
-        crash_words = re.compile(r"\b(accident|crash|collision|vehicle\s+collision|multi[- ]vehicle)\b", re.I)
-        is_crash = (icon_category == 1 or 1 in nested_categories or
-                    crash_words.search(nested_text) is not None)
-        effective_category = 1 if is_crash else (icon_category or next((x for x in nested_categories if x), 0))
-        category_names = {
-            1: "CRASH", 2: "FOG", 3: "ROAD HAZARD", 4: "RAIN",
-            5: "ICE", 6: "TRAFFIC JAM", 7: "LANE CLOSURE",
-            8: "ROAD CLOSURE", 9: "ROAD WORK", 10: "WIND",
-            11: "FLOODING", 14: "DISABLED VEHICLE",
-        }
-        kind = category_names.get(effective_category, "TRAFFIC INCIDENT")
-        title = f"{route} {kind} REPORTED"
-        from_road = clean(properties.get("from"))
-        to_road = clean(properties.get("to"))
-        road_label = " → ".join(x for x in (from_road, to_road) if x) or route
-        magnitude = int(properties.get("magnitudeOfDelay") or 0)
-        delay_seconds = int(properties.get("delay") or 0)
-        descriptions = list(dict.fromkeys(
-            clean(item.get("description")) for item in nested
-            if clean(item.get("description"))
-        ))
-        details = [f"Live TomTom report · {kind}"]
-        if descriptions:
-            details.append("; ".join(descriptions))
-        if magnitude:
-            details.append(f"Delay severity: {magnitude}/3")
-        if delay_seconds > 0:
-            details.append(f"Estimated delay: {delay_seconds // 60} minutes")
-        if properties.get("startTime"):
-            details.append(f"Started: {properties['startTime']}")
-
-        feature_id = clean(feature.get("id") or properties.get("id"))
-        event_id = "tomtom_interstate_" + (
-            hashlib.sha256(feature_id.encode("utf-8")).hexdigest()
-            if feature_id else fingerprint("interstate_traffic", title, road_label, "|".join(details))
-        )
-        events.append({
-            "id": event_id,
-            "category": "interstate_traffic",
-            "title": title,
-            "location": f"{route} · {road_label}",
-            "details": " | ".join(details),
-        })
-
-    # One TomTom incident can contain multiple geometry pieces; avoid duplicate pushes.
-    unique = {event["id"]: event for event in events}
-    print(
-        f"Kentucky interstate feed checked: {len(features)} statewide TomTom feature(s), "
-        f"{len(unique)} active interstate event(s)."
-    )
-    return list(unique.values())
-
 def parse_closure_start(value):
     """
     Accept only a date AND an explicit time.
@@ -956,6 +817,113 @@ def check_closure_reminders(events, reminder_history):
     return reminder_history
 
 
+
+# Statewide Kentucky interstate monitoring. Twenty-four small bounding boxes
+# keep each TomTom request below its 10,000 km² maximum. A 12-hour scan
+# cadence uses approximately 1,440 requests/month (24 x 2 x 30), leaving
+# room under the free 2,500-request monthly allowance for other usage.
+TOMTOM_INCIDENTS_URL = "https://api.tomtom.com/traffic/services/5/incidentDetails"
+INTERSTATE_SCAN_INTERVAL = timedelta(hours=12)
+KY_BOUNDS = (-89.60, 36.49, -81.96, 39.15)  # min lon, min lat, max lon, max lat
+INTERSTATE_ROADS = {
+    "I-24", "I-64", "I-65", "I-69", "I-71", "I-75",
+    "I-165", "I-169", "I-264", "I-265", "I-275", "I-471",
+}
+TOMTOM_ICON_LABELS = {
+    1: "Accident", 2: "Fog", 3: "Hazardous road conditions",
+    4: "Rain", 5: "Ice", 6: "Heavy congestion",
+    7: "Lane closure", 8: "Road closure", 9: "Road works",
+    10: "High winds", 11: "Flooding", 14: "Disabled vehicle",
+}
+
+def _ky_bbox_tiles():
+    min_lon, min_lat, max_lon, max_lat = KY_BOUNDS
+    cols, rows = 6, 4
+    lon_step = (max_lon - min_lon) / cols
+    lat_step = (max_lat - min_lat) / rows
+    tiles = []
+    for row in range(rows):
+        for col in range(cols):
+            west = min_lon + col * lon_step
+            east = min_lon + (col + 1) * lon_step
+            south = min_lat + row * lat_step
+            north = min_lat + (row + 1) * lat_step
+            tiles.append((west, south, east, north))
+    return tiles
+
+def _normalize_interstate(value):
+    text = clean(value).upper().replace("INTERSTATE", "I-")
+    text = re.sub(r"\bI\s*[- ]?\s*(\d{1,3})\b", r"I-\1", text)
+    return text
+
+def _matching_interstates(properties):
+    candidates = []
+    for key in ("roadNumbers", "roadNumber", "from", "to", "description", "events"):
+        value = properties.get(key, "")
+        if isinstance(value, (list, dict)):
+            value = json.dumps(value)
+        candidates.append(str(value))
+    haystack = _normalize_interstate(" ".join(candidates))
+    return sorted(road for road in INTERSTATE_ROADS if road in haystack)
+
+def fetch_kentucky_interstate_events():
+    api_key = os.environ.get("TOMTOM_API_KEY", "").strip()
+    if not api_key:
+        print("TomTom interstate scan skipped: TOMTOM_API_KEY is not configured.")
+        return None
+
+    found = {}
+    tiles = _ky_bbox_tiles()
+    print(f"TomTom statewide scan: checking {len(tiles)} Kentucky coverage tiles.")
+    for index, (west, south, east, north) in enumerate(tiles, start=1):
+        response = session.get(
+            TOMTOM_INCIDENTS_URL,
+            params={
+                "key": api_key,
+                "bbox": f"{west:.5f},{south:.5f},{east:.5f},{north:.5f}",
+                "language": "en-US",
+                "t": "-1",
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        incidents = payload.get("incidents", []) if isinstance(payload, dict) else []
+        for incident in incidents:
+            props = incident.get("properties") or {}
+            roads = _matching_interstates(props)
+            if not roads:
+                continue
+            icon = props.get("iconCategory")
+            try:
+                icon = int(icon)
+            except (TypeError, ValueError):
+                icon = 0
+            label = TOMTOM_ICON_LABELS.get(icon, "Traffic incident")
+            events = props.get("events") or []
+            event_text = "; ".join(
+                clean(item.get("description", ""))
+                for item in events if isinstance(item, dict) and item.get("description")
+            )
+            road_text = ", ".join(roads)
+            location = clean(props.get("from") or props.get("to") or road_text)
+            details_parts = [road_text, event_text, clean(props.get("to", ""))]
+            details = " | ".join(dict.fromkeys(part for part in details_parts if part))
+            raw_id = clean(props.get("id") or json.dumps(incident.get("geometry", {}), sort_keys=True))
+            event_id = "tomtom-ky-" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()
+            found[event_id] = {
+                "id": event_id,
+                "category": "interstate_traffic",
+                "title": f"KY Interstate: {label}",
+                "location": location or road_text,
+                "details": details or "TomTom traffic incident reported on " + road_text,
+                "start_at": None,
+            }
+        print(f"  Tile {index}/{len(tiles)}: {len(incidents)} raw incidents; {len(found)} matching interstate events so far.")
+    print(f"TomTom statewide scan complete: {len(found)} Kentucky interstate incidents matched.")
+    return list(found.values())
+
+
 def main():
     initialize_firebase()
 
@@ -963,6 +931,35 @@ def main():
 
     current_events = []
     closure_events = []
+    previous_state = load_state() or {}
+    interstate_scan_time = previous_state.get("last_interstate_scan")
+    interstate_due = True
+    if interstate_scan_time:
+        try:
+            last_scan = datetime.fromisoformat(interstate_scan_time)
+            if last_scan.tzinfo is None:
+                last_scan = last_scan.replace(tzinfo=timezone.utc)
+            interstate_due = datetime.now(timezone.utc) - last_scan >= INTERSTATE_SCAN_INTERVAL
+        except ValueError:
+            interstate_due = True
+
+    interstate_scan_succeeded = False
+    interstate_baseline_ids = set()
+    if interstate_due:
+        try:
+            interstate_events = fetch_kentucky_interstate_events()
+            if interstate_events is not None:
+                interstate_scan_succeeded = True
+                if not previous_state.get("interstate_baseline_done"):
+                    interstate_baseline_ids = {event["id"] for event in interstate_events}
+                    print("Initial Kentucky interstate baseline established; existing incidents will not trigger a notification.")
+                    previous_state["interstate_baseline_done"] = True
+                else:
+                    current_events.extend(interstate_events)
+        except Exception as error:
+            print(f"Kentucky interstate scan error: {error}. It will retry on the next workflow run.")
+    else:
+        print("Kentucky interstate scan skipped: 12-hour scan interval has not elapsed.")
 
     try:
         traffic_events = parse_csv_events(
@@ -993,23 +990,15 @@ def main():
     except Exception as error:
         print(f"Fire/EMS feed error: {error}")
 
-    try:
-        interstate_events = fetch_tomtom_interstate_events()
-        current_events.extend(interstate_events)
-    except Exception as error:
-        print(f"Kentucky interstate incident feed error: {error}")
-
-    if not current_events:
+    if not current_events and not interstate_scan_succeeded:
         print("No events retrieved. Existing state preserved.")
         return
-
-    previous_state = load_state()
 
     current_ids = {
         event["id"] for event in current_events
     }
 
-    if previous_state is None:
+    if not previous_state:
         previously_seen = set()
         reminder_history = {}
 
@@ -1028,21 +1017,9 @@ def main():
 
         baseline_mode = False
 
-    # The statewide interstate feed is new to this engine. On its first run,
-    # establish a baseline so drivers are not flooded with already-active events.
-    interstate_ids = {
-        event["id"] for event in current_events
-        if event.get("category") == "interstate_traffic"
-    }
-    interstate_baseline_initialized = bool(
-        previous_state and previous_state.get("interstate_baseline_initialized", False)
-    )
-    if previous_state and not interstate_baseline_initialized:
-        previously_seen.update(interstate_ids)
-        print(
-            f"Interstate alert baseline established: {len(interstate_ids)} current event(s); "
-            "new interstate alerts will notify on the next check."
-        )
+    # On the first successful statewide scan, seed existing interstate
+    # incidents into the seen set instead of sending a burst of old alerts.
+    previously_seen.update(interstate_baseline_ids)
 
     if baseline_mode:
         successfully_sent_ids = set()
@@ -1110,12 +1087,15 @@ def main():
         # Failed notifications remain eligible for retry.
         updated_ids = previously_seen | successfully_sent_ids
 
-    save_state({
-        "seen": sorted(updated_ids),
+    next_state = dict(previous_state)
+    next_state.update({
+        "seen": sorted(updated_ids | interstate_baseline_ids),
         "reminders": reminder_history,
-        "interstate_baseline_initialized": True,
         "updated": datetime.now(timezone.utc).isoformat(),
     })
+    if interstate_scan_succeeded:
+        next_state["last_interstate_scan"] = datetime.now(timezone.utc).isoformat()
+    save_state(next_state)
 
     if not baseline_mode:
         failed_count = (
