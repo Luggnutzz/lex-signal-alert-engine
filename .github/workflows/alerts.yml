@@ -75,8 +75,7 @@ jobs:
           print("\nARTICLE LINKS FOUND:", len(found))
           print("ENDPOINTS FOUND:", len(endpoints))
           print("Inspection complete.")
-          PY
-
+          PY   
       - name: Check Lexington events and send notifications
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
