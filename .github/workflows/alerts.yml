@@ -81,13 +81,13 @@ jobs:
           PY
 
      
-                     - name: Check Lexington events and send notifications
+               - name: Check Lexington events and send notifications
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
         run: |
           python -c "import os; print('TomTom key available:', bool(os.getenv('TOMTOM_API_KEY')))"
-          python alert_engine.py
+          python alert_engine.py  
           
       - name: Save event history
         run: |
