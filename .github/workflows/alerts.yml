@@ -1,10 +1,15 @@
-
 name: LEX SIGNAL Automatic Alerts
 
 on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      force_tomtom_scan:
+        description: "Force a TomTom interstate scan now (bypasses the 12-hour limit)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -36,7 +41,6 @@ jobs:
 
           url = "https://www.lexingtonky.gov/news"
           print("Checking:", url)
-
           response = requests.get(
               url,
               timeout=30,
@@ -49,7 +53,6 @@ jobs:
           found = set()
 
           print("\nNEWS ARTICLE LINKS:")
-
           for link in soup.find_all("a", href=True):
               href = urljoin(url, link["href"])
               title = " ".join(link.get_text(" ", strip=True).split())
@@ -61,7 +64,6 @@ jobs:
           print("\nPOSSIBLE DATA ENDPOINTS:")
 
           endpoints = set()
-
           for tag in soup.find_all(["script", "link"]):
               value = tag.get("src") or tag.get("href") or ""
               if any(word in value.lower() for word in [
@@ -71,10 +73,29 @@ jobs:
 
           for endpoint in sorted(endpoints):
               print("-", endpoint)
-
           print("\nARTICLE LINKS FOUND:", len(found))
           print("ENDPOINTS FOUND:", len(endpoints))
           print("Inspection complete.")
+          PY
+
+      - name: Force TomTom scan when manually requested
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.force_tomtom_scan }}
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          state_file = Path("state.json")
+          if state_file.exists():
+              state = json.loads(state_file.read_text(encoding="utf-8"))
+          else:
+              state = {}
+
+          # Remove only the throttle timestamp. Preserve seen events,
+          # notification history, and all other saved state.
+          state.pop("last_interstate_scan", None)
+          state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
+          print("Manual TomTom scan override enabled; existing alert history preserved.")
           PY
 
       - name: Check Lexington events and send notifications
