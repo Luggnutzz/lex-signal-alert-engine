@@ -46,7 +46,6 @@ jobs:
 
           soup = BeautifulSoup(response.text, "html.parser")
           found = set()
-
           print("\nNEWS ARTICLE LINKS:")
           for link in soup.find_all("a", href=True):
               href = urljoin(url, link["href"])
@@ -81,12 +80,10 @@ jobs:
           from pathlib import Path
 
           state_file = Path("state.json")
-
           if state_file.exists():
               state = json.loads(
                   state_file.read_text(encoding="utf-8")
               )
-
               if isinstance(state, dict):
                   state.pop("last_interstate_scan", None)
                   state_file.write_text(
@@ -99,6 +96,44 @@ jobs:
                   raise ValueError("state.json is not a valid state object.")
           else:
               print("No existing state file. First scan will proceed.")
+          PY
+
+      - name: Send manual phone delivery test
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import firebase_admin
+          from firebase_admin import credentials, messaging
+
+          service_account = json.loads(
+              os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"]
+          )
+
+          if not firebase_admin._apps:
+              firebase_admin.initialize_app(
+                  credentials.Certificate(service_account)
+              )
+
+          message = messaging.Message(
+              notification=messaging.Notification(
+                  title="LEX SIGNAL TEST",
+                  body="Your phone is receiving traffic alert notifications."
+              ),
+              data={
+                  "category": "test",
+                  "title": "LEX SIGNAL TEST",
+                  "body": "Firebase delivery test successful."
+              },
+              topic="traffic_alerts"
+          )
+
+          message_id = messaging.send(message)
+          print("TEST NOTIFICATION ACCEPTED BY FIREBASE:", message_id)
+          print("Sent to topic: traffic_alerts")
           PY
 
       - name: Check Lexington events and send notifications
