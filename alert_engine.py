@@ -852,19 +852,45 @@ def _ky_bbox_tiles():
     return tiles
 
 def _normalize_interstate(value):
-    text = clean(value).upper().replace("INTERSTATE", "I-")
+    """Normalize common TomTom/KY road-name formats for exact route matching."""
+    text = clean(value).upper()
+    text = text.replace("INTERSTATE", "I")
     text = re.sub(r"\bI\s*[- ]?\s*(\d{1,3})\b", r"I-\1", text)
     return text
 
+
 def _matching_interstates(properties):
+    """Return only known Kentucky interstate numbers present in incident metadata."""
     candidates = []
-    for key in ("roadNumbers", "roadNumber", "from", "to", "description", "events"):
-        value = properties.get(key, "")
-        if isinstance(value, (list, dict)):
-            value = json.dumps(value)
-        candidates.append(str(value))
-    haystack = _normalize_interstate(" ".join(candidates))
-    return sorted(road for road in INTERSTATE_ROADS if road in haystack)
+    road_numbers = properties.get("roadNumbers") or []
+    if isinstance(road_numbers, str):
+        road_numbers = [road_numbers]
+    if isinstance(road_numbers, (list, tuple, set)):
+        candidates.extend(str(value) for value in road_numbers if value)
+
+    for key in ("from", "to"):
+        value = properties.get(key)
+        if value:
+            candidates.append(str(value))
+
+    events = properties.get("events") or []
+    if isinstance(events, dict):
+        events = [events]
+    if isinstance(events, list):
+        for event in events:
+            if isinstance(event, dict):
+                description = event.get("description")
+                if description:
+                    candidates.append(str(description))
+
+    haystack = " | ".join(_normalize_interstate(value) for value in candidates)
+    matches = []
+    for road in INTERSTATE_ROADS:
+        # Match a complete route token (e.g. I-75), not a partial number.
+        if re.search(rf"(?<![A-Z0-9]){re.escape(road)}(?!\d)", haystack):
+            matches.append(road)
+    return sorted(matches)
+
 
 def fetch_kentucky_interstate_events():
     api_key = os.environ.get("TOMTOM_API_KEY", "").strip()
@@ -872,8 +898,20 @@ def fetch_kentucky_interstate_events():
         print("TomTom interstate scan skipped: TOMTOM_API_KEY is not configured.")
         return None
 
+    # TomTom's default response only includes iconCategory. Explicitly request
+    # the incident properties needed for road matching and useful alert text.
+    fields = (
+        "{incidents{type,geometry{type,coordinates},properties{"
+        "id,iconCategory,events{description,code,iconCategory},"
+        "startTime,endTime,from,to,length,delay,roadNumbers,timeValidity,"
+        "probabilityOfOccurrence,numberOfReports,lastReportTime}}}"
+    )
+
     found = {}
     tiles = _ky_bbox_tiles()
+    total_raw = 0
+    metadata_count = 0
+    road_samples = []
     print(f"TomTom statewide scan: checking {len(tiles)} Kentucky coverage tiles.")
     for index, (west, south, east, north) in enumerate(tiles, start=1):
         response = session.get(
@@ -881,45 +919,71 @@ def fetch_kentucky_interstate_events():
             params={
                 "key": api_key,
                 "bbox": f"{west:.5f},{south:.5f},{east:.5f},{north:.5f}",
+                "fields": fields,
                 "language": "en-US",
                 "t": "-1",
+                "timeValidityFilter": "present",
             },
             timeout=30,
         )
         response.raise_for_status()
         payload = response.json()
         incidents = payload.get("incidents", []) if isinstance(payload, dict) else []
+        total_raw += len(incidents)
+
         for incident in incidents:
             props = incident.get("properties") or {}
+            if props.get("roadNumbers"):
+                metadata_count += 1
+                if len(road_samples) < 5:
+                    road_samples.append(clean(props.get("roadNumbers")))
+
             roads = _matching_interstates(props)
             if not roads:
                 continue
+
             icon = props.get("iconCategory")
             try:
                 icon = int(icon)
             except (TypeError, ValueError):
                 icon = 0
             label = TOMTOM_ICON_LABELS.get(icon, "Traffic incident")
+
             events = props.get("events") or []
+            if isinstance(events, dict):
+                events = [events]
             event_text = "; ".join(
                 clean(item.get("description", ""))
-                for item in events if isinstance(item, dict) and item.get("description")
+                for item in events
+                if isinstance(item, dict) and item.get("description")
             )
             road_text = ", ".join(roads)
-            location = clean(props.get("from") or props.get("to") or road_text)
-            details_parts = [road_text, event_text, clean(props.get("to", ""))]
+            from_text = clean(props.get("from", ""))
+            to_text = clean(props.get("to", ""))
+            location = from_text or to_text or road_text
+            details_parts = [road_text, from_text, to_text, event_text]
             details = " | ".join(dict.fromkeys(part for part in details_parts if part))
+
             raw_id = clean(props.get("id") or json.dumps(incident.get("geometry", {}), sort_keys=True))
             event_id = "tomtom-ky-" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()
             found[event_id] = {
                 "id": event_id,
                 "category": "interstate_traffic",
                 "title": f"KY Interstate: {label}",
-                "location": location or road_text,
+                "location": location,
                 "details": details or "TomTom traffic incident reported on " + road_text,
-                "start_at": None,
+                "start_at": props.get("startTime"),
             }
-        print(f"  Tile {index}/{len(tiles)}: {len(incidents)} raw incidents; {len(found)} matching interstate events so far.")
+
+        print(
+            f"  Tile {index}/{len(tiles)}: {len(incidents)} raw incidents; "
+            f"{len(found)} matching interstate events so far."
+        )
+
+    print(
+        f"TomTom road metadata: {metadata_count} of {total_raw} incidents "
+        f"included roadNumbers; sample: {road_samples[:3]}"
+    )
     print(f"TomTom statewide scan complete: {len(found)} Kentucky interstate incidents matched.")
     return list(found.values())
 
