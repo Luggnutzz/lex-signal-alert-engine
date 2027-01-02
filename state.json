@@ -130,6 +130,7 @@
     "fd619b57d4f7d36d73696e1c319df498f7aac926cbe5b3513e1bd8b3862c538f",
     "tomtom-ky-0318b6cd525f1e3b6be9c0e386939fb14107badffdb1fd3e569fb3cc12d759c9",
     "tomtom-ky-05c7d1dc58ba56d9ecef0ecddfe3cb1b657e059ad3be1657644db51d3313f8c4",
+    "tomtom-ky-0f7d098e8d8b89fdeca7a72d0999fdc45b94041fde134788e1e2693507131dff",
     "tomtom-ky-1010d6318e87c86a232d09de82f93b4606b35890347334f5b4490bf61bb6da2a",
     "tomtom-ky-114ef5c63f8b49cd1cd0e8f0c3a1e562e5f1fdefea9d88c4ec2c7198ecc96e7a",
     "tomtom-ky-1a4febadbee7570973a818fbcdede845ce0f4bc38ffa2e48f6d4251579e65e4f",
@@ -196,7 +197,7 @@
     "a2d13d1ce34ddac6ab16ad34977cb083e22575c90c7820d3e12fdca60d7bf38a": "2026-12-30T13:20:13.876494+00:00"
   },
   "interstate_baseline_initialized": true,
-  "updated": "2027-01-02T10:27:50.368137+00:00",
+  "updated": "2027-01-02T17:02:19.478778+00:00",
   "interstate_baseline_done": true,
-  "last_interstate_scan": "2027-01-01T22:54:23.212991+00:00"
+  "last_interstate_scan": "2027-01-02T17:02:19.478789+00:00"
 }
